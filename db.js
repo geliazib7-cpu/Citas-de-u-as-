@@ -1,0 +1,130 @@
+'use strict';
+/* ============================================================
+   Base de datos (Firebase Realtime Database) y lógica de citas
+   ------------------------------------------------------------
+   /config            datos del salón, horario y capacidad
+   /usuarios/{id}     dueño y manicuristas (usuario + PIN cifrado)
+   /catalogo/{id}     servicios
+   /citas/{id}        citas (sin la foto, para que la agenda cargue rápido)
+   /fotos/{id}        foto de referencia de cada cita (JPEG comprimido)
+   /ocupacion/{fecha}/{HH:MM}  cuántas citas hay en cada bloque de 30 min
+   ============================================================ */
+window.FIREBASE_LISTO = false;
+window.FIREBASE_MOTIVO = '';
+(function () {
+  const txt = JSON.stringify(window.FIREBASE_CONFIG || {});
+  if (/PEGA_AQUI|TU-PROYECTO/.test(txt)) { window.FIREBASE_MOTIVO = 'config'; return; }
+  if (typeof firebase === 'undefined') { window.FIREBASE_MOTIVO = 'sdk'; return; }
+  try {
+    firebase.initializeApp(window.FIREBASE_CONFIG);
+    window.db = firebase.database();
+    window.FIREBASE_LISTO = true;
+  } catch (e) { window.FIREBASE_MOTIVO = 'init'; console.error(e); }
+})();
+
+const TS = () => firebase.database.ServerValue.TIMESTAMP;
+const leer = async p => (await db.ref(p).once('value')).val();
+
+const HORARIO_BASE = { apertura: '10:00', cierre: '19:00', paso: 30, dias: '1,2,3,4,5,6' };
+
+const Citas = {
+  horarioDe(cfg) {
+    const h = Object.assign({}, HORARIO_BASE, (cfg && cfg.horario) || {});
+    h.paso = Number(h.paso) || 30;
+    h.diasSet = new Set(String(h.dias).split(',').filter(Boolean).map(Number));
+    return h;
+  },
+  capacidad(cfg) { return Math.max(1, Number(cfg && cfg.capacidad) || 1); },
+
+  /* bloques de 30 min que ocupa una cita: ["10:00","10:30",...] */
+  bloques(hora, durMin, paso) {
+    const ini = horaAMin(hora), n = Math.max(1, Math.ceil(durMin / paso));
+    return Array.from({ length: n }, (_, i) => minAHora(ini + i * paso));
+  },
+  rango(hora, durMin, cfg) {
+    const h = this.horarioDe(cfg), b = this.bloques(hora, durMin, h.paso), iniMin = horaAMin(hora);
+    return { bloques: b, iniMin, finMin: iniMin + b.length * h.paso };
+  },
+
+  async ocupacion(fecha) { return Object.assign({}, (await leer('ocupacion/' + fecha)) || {}); },
+
+  /* horas disponibles de un día para un servicio de durMin minutos */
+  horarios(fecha, durMin, cfg, ocupacion) {
+    const h = this.horarioDe(cfg), cap = this.capacidad(cfg);
+    if (!h.diasSet.has(aFecha(fecha).getDay())) return { cerrado: true, slots: [] };
+    const ap = horaAMin(h.apertura), ci = horaAMin(h.cierre), n = Math.max(1, Math.ceil(durMin / h.paso));
+    const ahora = new Date(), limite = ahora.getHours() * 60 + ahora.getMinutes() + 30, esHoy = fecha === hoyISO();
+    const slots = [];
+    for (let t = ap; t + n * h.paso <= ci; t += h.paso) {
+      let libre = true;
+      for (let i = 0; i < n; i++) if ((ocupacion[minAHora(t + i * h.paso)] || 0) >= cap) { libre = false; break; }
+      if (esHoy && t < limite) libre = false;
+      slots.push({ hora: minAHora(t), libre });
+    }
+    return { cerrado: false, slots };
+  },
+
+  /* reserva los bloques con transacciones (evita que dos clientes tomen el mismo lugar) */
+  async reservar(fecha, bloques, cap) {
+    const hechos = [];
+    for (const b of bloques) {
+      const r = await db.ref(`ocupacion/${fecha}/${b}`).transaction(v => { v = v || 0; return v >= cap ? undefined : v + 1; });
+      if (!r.committed) { await this.liberar(fecha, hechos); return false; }
+      hechos.push(b);
+    }
+    return true;
+  },
+  async liberar(fecha, bloques) {
+    for (const b of bloques) await db.ref(`ocupacion/${fecha}/${b}`).transaction(v => (v && v > 1) ? v - 1 : null);
+  },
+
+  /* ¿la manicurista ya tiene otra cita que se cruza con este horario? */
+  async choque(fecha, manicuristaId, iniMin, finMin, ignorarId) {
+    if (!manicuristaId) return false;
+    const todas = (await db.ref('citas').orderByChild('fecha').equalTo(fecha).once('value')).val() || {};
+    return Object.entries(todas).some(([id, c]) => id !== ignorarId && c.estado !== 'cancelada' && c.manicuristaId === manicuristaId && c.iniMin < finMin && iniMin < c.finMin);
+  },
+
+  /* crea una cita. d: {clienteNombre, clienteTelefono, servicios[], fecha, hora, notas, foto, origen, estado, manicuristaId} */
+  async crear(d, cfg) {
+    const h = this.horarioDe(cfg), cap = this.capacidad(cfg);
+    const dur = d.servicios.reduce((a, s) => a + Number(s.duracion || 0), 0) || h.paso;
+    const { bloques, iniMin, finMin } = this.rango(d.hora, dur, cfg);
+    const ref = db.ref('citas').push(), id = ref.key;
+    if (d.foto) await db.ref('fotos/' + id).set(d.foto);
+    const ok = await this.reservar(d.fecha, bloques, cap);
+    if (!ok) { if (d.foto) await db.ref('fotos/' + id).remove(); return { ok: false, motivo: 'ocupado' }; }
+    const cita = {
+      clienteNombre: String(d.clienteNombre).trim(),
+      clienteTelefono: d.clienteTelefono || '',
+      servicios: d.servicios.map(s => ({ id: s.id, nombre: s.nombre, precio: Number(s.precio || 0), duracion: Number(s.duracion || 0) })),
+      servicioTexto: d.servicios.map(s => s.nombre).join(' + '),
+      total: d.servicios.reduce((a, s) => a + Number(s.precio || 0), 0),
+      duracion: dur, fecha: d.fecha, hora: d.hora, iniMin, finMin, bloques: bloques.join(','),
+      estado: d.estado || 'pendiente', manicuristaId: d.manicuristaId || '',
+      notas: d.notas || '', tieneFoto: !!d.foto, origen: d.origen || 'cliente', creada: TS()
+    };
+    try { await ref.set(cita); }
+    catch (e) { await this.liberar(d.fecha, bloques); if (d.foto) await db.ref('fotos/' + id).remove(); throw e; }
+    return { ok: true, id, cita };
+  },
+
+  async cancelar(id, cita) {
+    if (cita.estado === 'cancelada') return;
+    await db.ref('citas/' + id).update({ estado: 'cancelada' });
+    if (cita.bloques) await this.liberar(cita.fecha, cita.bloques.split(','));
+  },
+
+  /* cambia fecha/hora. Si la manicurista asignada se cruza, la cita queda sin asignar */
+  async reprogramar(id, cita, fecha, hora, cfg) {
+    const cap = this.capacidad(cfg), viejos = cita.bloques.split(',');
+    const nuevo = this.rango(hora, cita.duracion, cfg);
+    await this.liberar(cita.fecha, viejos);
+    const ok = await this.reservar(fecha, nuevo.bloques, cap);
+    if (!ok) { await this.reservar(cita.fecha, viejos, 9999); return { ok: false }; }
+    let mic = cita.manicuristaId || '', sinAsignar = false;
+    if (mic && await this.choque(fecha, mic, nuevo.iniMin, nuevo.finMin, id)) { mic = ''; sinAsignar = true; }
+    await db.ref('citas/' + id).update({ fecha, hora, iniMin: nuevo.iniMin, finMin: nuevo.finMin, bloques: nuevo.bloques.join(','), manicuristaId: mic });
+    return { ok: true, sinAsignar };
+  }
+};
