@@ -115,6 +115,13 @@ const Citas = {
     if (cita.bloques) await this.liberar(cita.fecha, cita.bloques.split(','));
   },
 
+  /* borra una cita y su foto. Una cita completada todavía tiene bloques reservados: se liberan */
+  async eliminar(id, cita) {
+    if (cita && cita.estado === 'completada' && cita.bloques) await this.liberar(cita.fecha, cita.bloques.split(','));
+    await db.ref('citas/' + id).remove();
+    await db.ref('fotos/' + id).remove();
+  },
+
   /* cambia fecha/hora. Si la manicurista asignada se cruza, la cita queda sin asignar */
   async reprogramar(id, cita, fecha, hora, cfg) {
     const cap = this.capacidad(cfg), viejos = cita.bloques.split(',');

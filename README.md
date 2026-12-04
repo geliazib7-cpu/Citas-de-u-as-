@@ -1,4 +1,4 @@
-# Agenda de Uñas — versión 0.02
+# Agenda de Uñas — versión 0.03
 
 Agendador de citas para un salón de uñas (dueño/a + manicuristas + clientes).
 Es una **PWA**: se sube a Netlify y se instala en el celular desde el navegador.
@@ -86,6 +86,18 @@ Abre la app del salón → te pide los datos del salón y tu cuenta de dueño/a.
 1. Nombre, logotipo y apariencia definitivos (`marca.js` + los archivos `icon-*.png`).
 2. Versión APK de Android (Capacitor + GitHub Actions).
 3. Después, valorar iPhone (la PWA ya se instala en iPhone desde Safari con "Agregar a pantalla de inicio").
+
+## Cambios de la v0.03
+- **Inicio de sesión:** botón de ojo (👁) para ver u ocultar el PIN (también en los demás campos de PIN) y botón **"¿Olvidaste tu PIN? Avisa al dueño por WhatsApp"**, que abre un WhatsApp al teléfono del salón con el mensaje ya escrito (incluye el usuario si ya lo escribiste).
+- **Restablecer PIN (dueño/a):** en **Equipo** hay un botón "Restablecer PIN". La manicurista entra con su usuario, deja el PIN vacío, toca Entrar y la app le pide crear uno nuevo. (El botón "Editar / nuevo PIN" sigue existiendo si prefieres ponerle tú el PIN.)
+- **Citas canceladas y terminadas:** nueva pestaña **Terminadas** en la agenda (solo dueño/a) con todas las citas canceladas y completadas. Se pueden eliminar una por una o con "Borrar todas". También aparece "Eliminar" en esas citas dentro de la vista **Por día**. Al eliminar se borra también la foto de referencia.
+- `firebase-config.js` no cambia: conserva el tuyo.
+
+### Si el dueño/a olvida su propio PIN
+Como el mensaje de WhatsApp llega al teléfono del salón, el dueño/a se restablece desde Firebase:
+1. Firebase → **Realtime Database** → abre `usuarios` → el registro con `rol: "dueno"`.
+2. Borra el campo **`pin`** (pasa el dedo/ratón sobre el campo y toca el ícono de eliminar).
+3. En la app escribe tu usuario, deja el PIN vacío y toca **Entrar**: te pide crear un PIN nuevo.
 
 ## Cambios de la v0.02
 - Todos los archivos quedan en la raíz (sin carpetas), para subirlos fácil a GitHub desde el celular.

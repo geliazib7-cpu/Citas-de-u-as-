@@ -4,7 +4,7 @@
    ============================================================ */
 window.MARCA = {
   nombre: "Agenda de Uñas",       // nombre provisional
-  version: "0.02",
+  version: "0.03",
   lema: "Reserva tu cita de uñas",
   logo: "icon-192.png",
   colores: {

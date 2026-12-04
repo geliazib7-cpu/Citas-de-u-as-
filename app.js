@@ -2,13 +2,13 @@
 /* ============================================================
    App del salón (dueño/a y manicuristas) — index.html
    ============================================================ */
-const S = { cfg: null, yo: null, equipo: {}, catalogo: {}, tab: 'agenda', modo: 'dia', fecha: hoyISO(), citas: {}, pend: {}, offs: [], offDia: null, qrs: {} };
+const S = { cfg: null, yo: null, equipo: {}, catalogo: {}, tab: 'agenda', modo: 'dia', fecha: hoyISO(), citas: {}, pend: {}, hist: {}, histC: {}, histT: {}, offs: [], offDia: null, qrs: {} };
 const app = $('#app');
 const LS = 'unas_sesion';
 const ETIQ = { pendiente: 'Por confirmar', confirmada: 'Confirmada', completada: 'Completada', cancelada: 'Cancelada' };
 const esDueno = () => !!S.yo && S.yo.rol === 'dueno';
 const manicuristas = () => Object.entries(S.equipo).filter(([, u]) => u.rol === 'manicurista' && u.activo !== false);
-const getCita = id => S.citas[id] || S.pend[id];
+const getCita = id => S.citas[id] || S.pend[id] || S.hist[id];
 const datosPinOk = p => /^\d{4,8}$/.test(p);
 document.title = MARCA.nombre;
 
@@ -56,9 +56,12 @@ function vistaLogin() {
   <p class="muted">Entra con tu usuario y PIN</p>
   <form id="fLogin" class="form card" style="text-align:left">
     <label>Usuario<input name="usuario" required autocapitalize="none" autocomplete="username"></label>
-    <label>PIN<input name="pin" type="password" inputmode="numeric" required autocomplete="current-password"></label>
+    <label>PIN<input name="pin" type="password" inputmode="numeric" autocomplete="current-password"></label>
+    <small class="muted ayuda">Si el dueño te restableció el PIN, déjalo vacío y toca Entrar.</small>
     <button class="btn grande">Entrar</button>
-  </form><small class="ver">${esc(MARCA.nombre)} · v${MARCA.version}</small></div>`;
+  </form>
+  <button type="button" class="btn sec grande" data-act="olvide">¿Olvidaste tu PIN? Avisa al dueño por WhatsApp</button>
+  <small class="ver">${esc(MARCA.nombre)} · v${MARCA.version}</small></div>`;
 }
 
 /* ============================================================
@@ -120,10 +123,11 @@ function vistaAgenda() {
   return `<div class="chips">
     <button class="chip ${S.modo === 'dia' ? 'on' : ''}" data-act="modo" data-m="dia">Por día</button>
     <button class="chip ${S.modo === 'pend' ? 'on' : ''}" data-act="modo" data-m="pend">Por confirmar <span class="badge" id="nPend"></span></button>
+    ${esDueno() ? `<button class="chip ${S.modo === 'hist' ? 'on' : ''}" data-act="modo" data-m="hist">Terminadas</button>` : ''}
   </div>
   ${S.modo === 'dia' ? `<div class="dia-nav"><button data-act="diaMenos" aria-label="Día anterior">‹</button><input type="date" id="fechaSel" data-chg="fecha" value="${S.fecha}"><button data-act="diaMas" aria-label="Día siguiente">›</button></div>
   <div class="dia-titulo">${fmtFecha(S.fecha)}${S.fecha === hoyISO() ? ' · hoy' : ''}</div>` : ''}
-  <button class="btn grande" data-act="nuevaCita">+ Nueva cita</button>
+  ${S.modo === 'hist' ? '' : '<button class="btn grande" data-act="nuevaCita">+ Nueva cita</button>'}
   <div id="lista" style="margin-top:8px"></div>`;
 }
 function iniciarAgenda() {
@@ -133,6 +137,11 @@ function iniciarAgenda() {
     const q = db.ref('citas').orderByChild('fecha').equalTo(S.fecha);
     const f = q.on('value', s => { S.citas = s.val() || {}; pintarLista(); });
     S.offDia = () => q.off('value', f);
+  } else if (S.modo === 'hist') {
+    const qc = db.ref('citas').orderByChild('estado').equalTo('cancelada'), qt = db.ref('citas').orderByChild('estado').equalTo('completada');
+    const fc = qc.on('value', s => { S.histC = s.val() || {}; S.hist = Object.assign({}, S.histC, S.histT); pintarLista(); });
+    const ft = qt.on('value', s => { S.histT = s.val() || {}; S.hist = Object.assign({}, S.histC, S.histT); pintarLista(); });
+    S.offDia = () => { qc.off('value', fc); qt.off('value', ft); };
   } else pintarLista();
 }
 const visible = c => esDueno() || !c.manicuristaId || c.manicuristaId === S.yo.id;
@@ -143,14 +152,15 @@ function badge() {
 }
 function pintarLista() {
   const box = $('#lista'); if (!box) return;
-  const fuente = S.modo === 'dia' ? S.citas : S.pend;
+  const fuente = S.modo === 'dia' ? S.citas : S.modo === 'hist' ? S.hist : S.pend;
   const arr = Object.entries(fuente).filter(([, c]) => visible(c));
   arr.sort((a, b) => {
+    if (S.modo === 'hist') return String(b[1].fecha).localeCompare(String(a[1].fecha)) || b[1].iniMin - a[1].iniMin;
     const ca = a[1].estado === 'cancelada' ? 1 : 0, cb = b[1].estado === 'cancelada' ? 1 : 0;
     return ca - cb || String(a[1].fecha).localeCompare(String(b[1].fecha)) || a[1].iniMin - b[1].iniMin;
   });
-  box.innerHTML = arr.length ? arr.map(([id, c]) => tarjetaCita(id, c)).join('')
-    : (S.modo === 'dia' ? '<div class="vacio">No hay citas este día.<br>Toca “+ Nueva cita” o comparte tu QR con tus clientes.</div>' : '<div class="vacio">No hay citas por confirmar 🎉</div>');
+  box.innerHTML = arr.length ? (S.modo === 'hist' ? `<button class="btn mal grande" data-act="vaciarHist">🗑 Borrar todas (${arr.length})</button>` : '') + arr.map(([id, c]) => tarjetaCita(id, c)).join('')
+    : (S.modo === 'hist' ? '<div class="vacio">No hay citas canceladas ni terminadas.</div>' : S.modo === 'dia' ? '<div class="vacio">No hay citas este día.<br>Toca “+ Nueva cita” o comparte tu QR con tus clientes.</div>' : '<div class="vacio">No hay citas por confirmar 🎉</div>');
 }
 function msgCliente(c) {
   const salon = (S.cfg && S.cfg.nombre) || '', dir = (S.cfg && S.cfg.direccion) || '';
@@ -159,7 +169,7 @@ function msgCliente(c) {
 function tarjetaCita(id, c) {
   const mic = c.manicuristaId && S.equipo[c.manicuristaId];
   const activa = c.estado === 'pendiente' || c.estado === 'confirmada';
-  const cuando = S.modo === 'pend' ? `${fmtFecha(c.fecha)} · ${fmtHora(c.hora)}` : `${fmtHora(c.hora)} – ${fmtHora(minAHora(c.finMin))}`;
+  const cuando = S.modo !== 'dia' ? `${fmtFecha(c.fecha)} · ${fmtHora(c.hora)}` : `${fmtHora(c.hora)} – ${fmtHora(minAHora(c.finMin))}`;
   const b = [];
   if (c.tieneFoto) b.push(`<button class="btn chico sec" data-act="verFoto" data-id="${id}">📷 Ver foto</button>`);
   if (c.estado === 'pendiente') b.push(`<button class="btn chico" data-act="confirmar" data-id="${id}">${!esDueno() && !c.manicuristaId ? 'Tomar y confirmar' : 'Confirmar'}</button>`);
@@ -167,6 +177,7 @@ function tarjetaCita(id, c) {
   if (c.estado === 'confirmada' && !esDueno() && !c.manicuristaId) b.push(`<button class="btn chico sec" data-act="tomar" data-id="${id}">Tomar cita</button>`);
   if (c.clienteTelefono) b.push(`<a class="btn chico sec" target="_blank" rel="noopener" href="${waLink(c.clienteTelefono, msgCliente(c))}">💬 WhatsApp</a>`);
   if (activa) b.push(`<button class="btn chico sec" data-act="repro" data-id="${id}">Reprogramar</button><button class="btn chico mal" data-act="cancelar" data-id="${id}">Cancelar</button>`);
+  if (esDueno() && (c.estado === 'cancelada' || c.estado === 'completada')) b.push(`<button class="btn chico mal" data-act="eliminarCita" data-id="${id}">🗑 Eliminar</button>`);
   let asignar = '';
   if (esDueno() && activa) {
     const lista = manicuristas();
@@ -313,8 +324,8 @@ function vistaEquipo() {
   return `<div class="sec-h"><h2>Equipo</h2><button class="btn" data-act="nuevoMic">+ Manicurista</button></div>
   <p class="muted">${n} manicurista${n === 1 ? '' : 's'} activa${n === 1 ? '' : 's'} → pueden atenderse ${Math.max(1, n)} cita${n > 1 ? 's' : ''} al mismo tiempo.</p>
   ${us.map(([id, u]) => `<div class="card item ${u.activo === false ? 'inactivo' : ''}"><div class="sinfoto">${u.rol === 'dueno' ? '👑' : '💅'}</div>
-    <div><b>${esc(u.nombre)}${id === S.yo.id ? ' (tú)' : ''}</b><small>Usuario: ${esc(u.usuario)} · ${u.rol === 'dueno' ? 'Dueño/a' : 'Manicurista'}${u.activo === false ? ' · desactivada' : ''}</small>
-    ${u.rol === 'manicurista' ? `<div class="acciones"><button class="btn chico sec" data-act="editMic" data-id="${id}">Editar / nuevo PIN</button><button class="btn chico ${u.activo === false ? '' : 'mal'}" data-act="toggleMic" data-id="${id}">${u.activo === false ? 'Activar' : 'Desactivar'}</button></div>` : ''}</div></div>`).join('')}`;
+    <div><b>${esc(u.nombre)}${id === S.yo.id ? ' (tú)' : ''}</b><small>Usuario: ${esc(u.usuario)} · ${u.rol === 'dueno' ? 'Dueño/a' : 'Manicurista'}${u.activo === false ? ' · desactivada' : ''}${u.pin ? '' : ' · sin PIN (lo crea al entrar)'}</small>
+    ${u.rol === 'manicurista' ? `<div class="acciones"><button class="btn chico sec" data-act="editMic" data-id="${id}">Editar / nuevo PIN</button><button class="btn chico sec" data-act="resetPin" data-id="${id}">Restablecer PIN</button><button class="btn chico ${u.activo === false ? '' : 'mal'}" data-act="toggleMic" data-id="${id}">${u.activo === false ? 'Activar' : 'Desactivar'}</button></div>` : ''}</div></div>`).join('')}`;
 }
 function modalMic(id) {
   const u = id ? S.equipo[id] : { nombre: '', usuario: '' };
@@ -375,6 +386,12 @@ async function guardarSalon(f) {
   if (horaAMin(ap) % h.paso || horaAMin(ci) % h.paso) throw new Error(`Usa horas en punto o y media (citas cada ${h.paso} min)`);
   await db.ref('config').update({ nombre: el.nombre.value.trim(), direccion: el.dir.value.trim(), telefono: el.tel.value.trim(), horario: { apertura: ap, cierre: ci, paso: h.paso, dias: dias.join(',') } });
   toast('Datos guardados ✅');
+}
+function modalPinNuevo(id, u) {
+  Modal.abrir('Crea tu PIN nuevo', `<p>Hola ${esc(u.nombre)}, elige un PIN nuevo (de 4 a 8 números).</p>
+    <form id="fPinNuevo" class="form" data-id="${id}"><label>PIN nuevo<input name="pin" type="password" inputmode="numeric" required autocomplete="new-password"></label>
+    <label>Repite el PIN<input name="pin2" type="password" inputmode="numeric" required autocomplete="new-password"></label>
+    <button class="btn grande">Guardar y entrar</button></form>`);
 }
 async function guardarPin(f) {
   const p = f.elements.pin.value, p2 = f.elements.pin2.value;
@@ -453,6 +470,30 @@ const ACT = {
   diaMenos: () => cambiarDia(sumarDias(S.fecha, -1)),
   diaMas: () => cambiarDia(sumarDias(S.fecha, 1)),
   nuevaCita: modalNuevaCita,
+  olvide: () => {
+    const tel = S.cfg && S.cfg.telefono;
+    if (!tel) { toast('El salón no tiene teléfono registrado'); return; }
+    const campo = $('#fLogin [name=usuario]'), u = campo ? campo.value.trim() : '', salon = S.cfg.nombre || MARCA.nombre;
+    const txt = u ? `Hola, soy ${u}. Olvidé mi PIN de ${salon}. ¿Me ayudas a restablecerlo?` : `Hola, olvidé mi PIN de ${salon}. ¿Me ayudas a restablecerlo?`;
+    window.open(waLink(tel, txt), '_blank', 'noopener');
+  },
+  eliminarCita: b => seguro(async () => {
+    const c = getCita(b.dataset.id); if (!c) return;
+    if (!confirm(`¿Eliminar para siempre la cita de ${c.clienteNombre} (${fmtFecha(c.fecha)})?`)) return;
+    await Citas.eliminar(b.dataset.id, c); toast('Cita eliminada');
+  }),
+  vaciarHist: () => seguro(async () => {
+    const arr = Object.entries(S.hist); if (!arr.length) return;
+    if (!confirm(`¿Eliminar para siempre las ${arr.length} citas canceladas y terminadas?`)) return;
+    for (const [id, c] of arr) await Citas.eliminar(id, c);
+    toast('Citas eliminadas ✅');
+  }),
+  resetPin: b => seguro(async () => {
+    const u = S.equipo[b.dataset.id]; if (!u) return;
+    if (!confirm(`¿Restablecer el PIN de ${u.nombre}? Al entrar con su usuario podrá crear uno nuevo.`)) return;
+    await db.ref('usuarios/' + b.dataset.id + '/pin').remove();
+    toast('PIN restablecido. Dile que entre con su usuario y cree uno nuevo.');
+  }),
   verFoto: b => seguro(async () => {
     const body = Modal.abrir('Foto de referencia', '<div class="muted">Cargando…</div>');
     const src = srcFoto(await leer('fotos/' + b.dataset.id));
@@ -508,12 +549,28 @@ const SUBMIT = {
     entrar();
   }),
   fLogin: f => conBoton(f, async () => {
-    const usuario = f.elements.usuario.value.trim().toLowerCase(), us = (await leer('usuarios')) || {};
-    const hit = Object.entries(us).find(([, u]) => u.usuario === usuario), h = await hashPin(usuario, f.elements.pin.value);
+    const usuario = f.elements.usuario.value.trim().toLowerCase(), pinTxt = f.elements.pin.value, us = (await leer('usuarios')) || {};
+    const hit = Object.entries(us).find(([, u]) => u.usuario === usuario);
+    if (hit && hit[1].activo !== false && !hit[1].pin) { modalPinNuevo(hit[0], hit[1]); return; }   // PIN restablecido: crea uno nuevo
+    if (!pinTxt) throw new Error('Escribe tu PIN');
+    const h = await hashPin(usuario, pinTxt);
     if (!hit || hit[1].pin !== h || hit[1].activo === false) throw new Error('Usuario o PIN incorrectos');
     S.yo = Object.assign({ id: hit[0] }, hit[1]);
     localStorage.setItem(LS, JSON.stringify({ id: hit[0], pin: h }));
     entrar();
+  }),
+  fPinNuevo: f => conBoton(f, async () => {
+    const p = f.elements.pin.value, p2 = f.elements.pin2.value;
+    if (!datosPinOk(p)) throw new Error('El PIN debe tener de 4 a 8 números');
+    if (p !== p2) throw new Error('Los PIN no coinciden');
+    const id = f.dataset.id, u = await leer('usuarios/' + id);
+    if (!u || u.activo === false) throw new Error('Esa cuenta no está activa');
+    if (u.pin) throw new Error('Esa cuenta ya tiene PIN. Entra con tu usuario y PIN.');
+    const h = await hashPin(u.usuario, p);
+    await db.ref('usuarios/' + id + '/pin').set(h);
+    S.yo = Object.assign({ id }, u, { pin: h });
+    localStorage.setItem(LS, JSON.stringify({ id, pin: h }));
+    Modal.cerrar(); entrar();
   }),
   fNC: f => conBoton(f, () => guardarNuevaCita(f)),
   fRepro: f => conBoton(f, () => guardarRepro(f)),

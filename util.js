@@ -117,3 +117,24 @@ function qrCanvas(texto, titulo, subtitulo) {
   if (subtitulo) { x.font = '26px system-ui, sans-serif'; x.fillStyle = '#7a6872'; x.fillText(subtitulo.slice(0, 40), W / 2, W + 80, W - 40); }
   return c;
 }
+
+/* ---------- Botón "ver / ocultar" en todos los campos de PIN ---------- */
+function decorarPins(raiz) {
+  $$('input[type=password]', raiz || document).forEach(inp => {
+    if (inp.dataset.ojo) return;
+    inp.dataset.ojo = '1';
+    const w = document.createElement('span'); w.className = 'pw';
+    inp.parentNode.insertBefore(w, inp); w.appendChild(inp);
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'ojo'; b.textContent = '👁'; b.setAttribute('aria-label', 'Mostrar PIN');
+    b.addEventListener('click', () => {
+      const ver = inp.type === 'password';
+      inp.type = ver ? 'text' : 'password';
+      b.textContent = ver ? '🙈' : '👁';
+      b.setAttribute('aria-label', ver ? 'Ocultar PIN' : 'Mostrar PIN');
+    });
+    w.appendChild(b);
+  });
+}
+new MutationObserver(() => decorarPins()).observe(document.documentElement, { childList: true, subtree: true });
+document.addEventListener('DOMContentLoaded', () => decorarPins());

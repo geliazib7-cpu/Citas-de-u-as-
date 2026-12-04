@@ -160,3 +160,9 @@ button { font: inherit; cursor: pointer; }
 .exito .grande-emoji { font-size: 3rem; }
 .resumen { text-align: left; background: var(--c-suave); border-radius: 12px; padding: 12px; margin: 12px 0; }
 .tu-cita { border: 2px solid var(--c-principal); }
+
+/* ---------- Ver / ocultar PIN ---------- */
+.pw { position: relative; display: block; margin-top: 5px; }
+.pw input { margin-top: 0 !important; padding-right: 52px !important; }
+.pw .ojo { position: absolute; top: 0; bottom: 0; right: 0; width: 48px; border: 0; background: none; font-size: 1.25rem; color: var(--c-gris); }
+.ayuda { display: block; margin: -4px 0 12px; font-size: .82rem; }

@@ -1,6 +1,6 @@
-/* Service worker v0.02 — guarda la app para que abra rápido.
+/* Service worker v0.03 — guarda la app para que abra rápido.
    Siempre intenta primero la red (para que las actualizaciones lleguen) y usa lo guardado si no hay internet. */
-const VERSION = 'unas-v0.02';
+const VERSION = 'unas-v0.03';
 const BASICOS = ['./', 'index.html', 'cliente.html', 'estilos.css', 'marca.js', 'firebase-config.js', 'util.js', 'db.js', 'app.js', 'cliente.js', 'qrcode.js', 'manifest.webmanifest', 'icon-192.png'];
 
 self.addEventListener('install', e => {
