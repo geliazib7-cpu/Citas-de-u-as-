@@ -3,11 +3,11 @@
    Base de datos (Firebase Realtime Database) y lógica de citas
    ------------------------------------------------------------
    /config            datos del salón, horario y capacidad
-   /usuarios/{id}     dueño y manicuristas (usuario + PIN cifrado)
+   /staff/{uid}       dueño y manicuristas (cuenta de Firebase Authentication)
    /catalogo/{id}     servicios
    /citas/{id}        citas (sin la foto, para que la agenda cargue rápido)
    /fotos/{id}        foto de referencia de cada cita (JPEG comprimido)
-   /ocupacion/{fecha}/{HH:MM}  cuántas citas hay en cada bloque de 30 min
+   /ocupacion/{fecha}/{HH:MM}  cuántas citas CONFIRMADAS hay en cada bloque (se aparta al confirmar)
    ============================================================ */
 window.FIREBASE_LISTO = false;
 window.FIREBASE_MOTIVO = '';
@@ -18,6 +18,7 @@ window.FIREBASE_MOTIVO = '';
   try {
     firebase.initializeApp(window.FIREBASE_CONFIG);
     window.db = firebase.database();
+    window.auth = (typeof firebase.auth === 'function') ? firebase.auth() : null;   // la página del cliente no carga Authentication
     window.FIREBASE_LISTO = true;
   } catch (e) { window.FIREBASE_MOTIVO = 'init'; console.error(e); }
 })();
@@ -85,15 +86,23 @@ const Citas = {
     return Object.entries(todas).some(([id, c]) => id !== ignorarId && c.estado !== 'cancelada' && c.manicuristaId === manicuristaId && c.iniMin < finMin && iniMin < c.finMin);
   },
 
-  /* crea una cita. d: {clienteNombre, clienteTelefono, servicios[], fecha, hora, notas, foto, origen, estado, manicuristaId} */
+  /* ¿queda lugar libre (contando solo citas confirmadas) en todos esos bloques? */
+  async hayCupo(fecha, bloques, cap) {
+    const occ = await this.ocupacion(fecha);
+    return bloques.every(b => (occ[b] || 0) < cap);
+  },
+
+  /* crea una cita. d: {clienteNombre, clienteTelefono, servicios[], fecha, hora, notas, foto, origen, estado, manicuristaId}
+     - Hecha por el salón (estado 'confirmada'): aparta el horario de una vez.
+     - Pedida por el cliente (estado 'pendiente'): NO aparta nada; el horario se aparta cuando el salón la confirma. */
   async crear(d, cfg) {
     const h = this.horarioDe(cfg), cap = this.capacidad(cfg);
     const dur = d.servicios.reduce((a, s) => a + Number(s.duracion || 0), 0) || h.paso;
     const { bloques, iniMin, finMin } = this.rango(d.hora, dur, cfg);
+    const estado = d.estado || 'pendiente', aparta = estado === 'confirmada';
+    if (aparta) { if (!(await this.reservar(d.fecha, bloques, cap))) return { ok: false, motivo: 'ocupado' }; }
+    else if (!(await this.hayCupo(d.fecha, bloques, cap))) return { ok: false, motivo: 'ocupado' };
     const ref = db.ref('citas').push(), id = ref.key;
-    if (d.foto) await db.ref('fotos/' + id).set(d.foto);
-    const ok = await this.reservar(d.fecha, bloques, cap);
-    if (!ok) { if (d.foto) await db.ref('fotos/' + id).remove(); return { ok: false, motivo: 'ocupado' }; }
     const cita = {
       clienteNombre: String(d.clienteNombre).trim(),
       clienteTelefono: d.clienteTelefono || '',
@@ -101,18 +110,32 @@ const Citas = {
       servicioTexto: d.servicios.map(s => s.nombre).join(' + '),
       total: d.servicios.reduce((a, s) => a + Number(s.precio || 0), 0),
       duracion: dur, fecha: d.fecha, hora: d.hora, iniMin, finMin, bloques: bloques.join(','),
-      estado: d.estado || 'pendiente', manicuristaId: d.manicuristaId || '',
+      estado, manicuristaId: d.manicuristaId || '',
       notas: d.notas || '', tieneFoto: !!d.foto, origen: d.origen || 'cliente', creada: TS()
     };
     try { await ref.set(cita); }
-    catch (e) { await this.liberar(d.fecha, bloques); if (d.foto) await db.ref('fotos/' + id).remove(); throw e; }
-    return { ok: true, id, cita };
+    catch (e) { if (aparta) await this.liberar(d.fecha, bloques); throw e; }
+    let fotoFallo = false;
+    if (d.foto) {   // la foto va DESPUÉS de la cita: las reglas solo la aceptan si la cita ya existe
+      try { await db.ref('fotos/' + id).set(d.foto); }
+      catch (e) { try { await db.ref('fotos/' + id).set(d.foto); } catch (e2) { console.error(e2); fotoFallo = true; } }
+    }
+    return { ok: true, id, cita, fotoFallo };
+  },
+
+  /* confirma una cita pendiente: solo una persona puede hacerlo, y aquí se aparta el horario */
+  async confirmar(id, cita, cfg, extra) {
+    const r = await db.ref('citas/' + id + '/estado').transaction(v => (v === 'pendiente' || v === null) ? 'confirmada' : undefined);
+    if (!r.committed) throw new Error('Esa cita ya no está por confirmar');
+    const ok = await this.reservar(cita.fecha, cita.bloques.split(','), this.capacidad(cfg));
+    if (!ok) { await db.ref('citas/' + id + '/estado').set('pendiente'); throw new Error('Ese horario ya está lleno. Reprograma la cita a otra hora.'); }
+    if (extra && Object.keys(extra).length) await db.ref('citas/' + id).update(extra);
   },
 
   async cancelar(id, cita) {
     if (cita.estado === 'cancelada') return;
     await db.ref('citas/' + id).update({ estado: 'cancelada' });
-    if (cita.bloques) await this.liberar(cita.fecha, cita.bloques.split(','));
+    if (cita.estado === 'confirmada' && cita.bloques) await this.liberar(cita.fecha, cita.bloques.split(','));   // las pendientes nunca apartaron horario
   },
 
   /* borra una cita y su foto. Una cita completada todavía tiene bloques reservados: se liberan */
@@ -122,13 +145,15 @@ const Citas = {
     await db.ref('fotos/' + id).remove();
   },
 
-  /* cambia fecha/hora. Si la manicurista asignada se cruza, la cita queda sin asignar */
+  /* cambia fecha/hora. Si la cita estaba confirmada se cambia también el horario apartado.
+     Si la manicurista asignada se cruza, la cita queda sin asignar */
   async reprogramar(id, cita, fecha, hora, cfg) {
-    const cap = this.capacidad(cfg), viejos = cita.bloques.split(',');
-    const nuevo = this.rango(hora, cita.duracion, cfg);
-    await this.liberar(cita.fecha, viejos);
-    const ok = await this.reservar(fecha, nuevo.bloques, cap);
-    if (!ok) { await this.reservar(cita.fecha, viejos, 9999); return { ok: false }; }
+    const cap = this.capacidad(cfg), nuevo = this.rango(hora, cita.duracion, cfg), retiene = cita.estado === 'confirmada';
+    if (retiene) {
+      const viejos = cita.bloques.split(',');
+      await this.liberar(cita.fecha, viejos);
+      if (!(await this.reservar(fecha, nuevo.bloques, cap))) { await this.reservar(cita.fecha, viejos, 9999); return { ok: false }; }
+    } else if (!(await this.hayCupo(fecha, nuevo.bloques, cap))) return { ok: false };
     let mic = cita.manicuristaId || '', sinAsignar = false;
     if (mic && await this.choque(fecha, mic, nuevo.iniMin, nuevo.finMin, id)) { mic = ''; sinAsignar = true; }
     await db.ref('citas/' + id).update({ fecha, hora, iniMin: nuevo.iniMin, finMin: nuevo.finMin, bloques: nuevo.bloques.join(','), manicuristaId: mic });

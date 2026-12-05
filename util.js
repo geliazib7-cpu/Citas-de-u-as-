@@ -30,13 +30,6 @@ function normTel(t) {
 }
 const waLink = (tel, texto) => `https://wa.me/${normTel(tel)}?text=${encodeURIComponent(texto)}`;
 
-/* ---------- PIN (se guarda solo el resumen SHA-256, nunca el PIN) ---------- */
-async function hashPin(usuario, pin) {
-  const datos = new TextEncoder().encode(`unas|${String(usuario).toLowerCase()}|${pin}`);
-  const h = await crypto.subtle.digest('SHA-256', datos);
-  return Array.from(new Uint8Array(h)).map(b => b.toString(16).padStart(2, '0')).join('');
-}
-
 /* ---------- Imágenes ---------- */
 function comprimirImagen(file, maxLado = 900, calidad = 0.72) {
   return new Promise((res, rej) => {

@@ -109,20 +109,20 @@ async function pedir() {
     const res = await Citas.crear({ clienteNombre: nombre, clienteTelefono: f.elements.tel.value.trim(), servicios, fecha: C.fecha, hora: C.hora, notas: f.elements.notas.value.trim(), foto: C.foto, origen: 'cliente', estado: 'pendiente' }, C.cfg);
     if (!res.ok) { toast('Ese horario se acaba de ocupar 😕 Elige otro.'); C.hora = null; recargarHoras(); btn.disabled = false; btn.textContent = 'Pedir cita'; return; }
     try { localStorage.setItem(LSC, res.id); } catch (e) { }
-    exito(res.cita);
+    exito(res.cita, res.fotoFallo);
   } catch (e) {
     console.error(e); toast('No se pudo enviar. Revisa tu internet e intenta de nuevo.');
     btn.disabled = false; btn.textContent = 'Pedir cita';
   }
 }
 
-function exito(c) {
+function exito(c, fotoFallo) {
   C.exito = true;
   const bar = $('.barra'); if (bar) bar.remove();
   $('#tuCita').innerHTML = '';
   const msg = `Hola, soy ${c.clienteNombre}. Acabo de pedir mi cita: ${fmtFecha(c.fecha)} a las ${fmtHora(c.hora)} (${c.servicioTexto}). ¡Gracias!`;
   $('#contenido').innerHTML = `<div class="card exito"><div class="grande-emoji">✅</div><h1>¡Listo, ${esc(c.clienteNombre)}!</h1>
-    <p>Tu cita quedó <b>pedida</b>. El salón la confirmará pronto.</p>
+    <p>Tu cita quedó <b>pedida</b>. El horario se aparta cuando el salón la confirme.</p>${fotoFallo ? '<p class="error">No se pudo subir tu foto. Mándala por WhatsApp al salón.</p>' : ''}
     <div class="resumen"><b>${fmtFecha(c.fecha)}</b> · ${fmtHora(c.hora)}<br>${esc(c.servicioTexto)}<br><b>${dinero(c.total)}</b> · ${fmtDur(c.duracion)}<br><small>📍 ${esc(C.cfg.direccion)}</small></div>
     ${C.cfg.telefono ? `<a class="btn grande" style="display:block;text-decoration:none;text-align:center" target="_blank" rel="noopener" href="${waLink(C.cfg.telefono, msg)}">💬 Avisar al salón por WhatsApp</a>` : ''}
     <button class="btn grande sec" data-otra type="button">Pedir otra cita</button></div>`;

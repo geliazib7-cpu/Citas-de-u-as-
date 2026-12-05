@@ -4,9 +4,11 @@
    ============================================================ */
 window.MARCA = {
   nombre: "Agenda de Uñas",       // nombre provisional
-  version: "0.03",
+  version: "0.04",
   lema: "Reserva tu cita de uñas",
   logo: "icon-192.png",
+  // Dirección pública de la página del cliente (la usan el QR y los enlaces; en la app de Android es indispensable)
+  urlCliente: "https://geliazib7-cpu.github.io/Citas-de-u-as-/cliente.html",
   colores: {
     principal: "#c2417a",
     principalOscuro: "#9d2c60",

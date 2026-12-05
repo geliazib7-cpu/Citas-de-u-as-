@@ -4,12 +4,13 @@
    ============================================================ */
 const S = { cfg: null, yo: null, equipo: {}, catalogo: {}, tab: 'agenda', modo: 'dia', fecha: hoyISO(), citas: {}, pend: {}, hist: {}, histC: {}, histT: {}, offs: [], offDia: null, qrs: {} };
 const app = $('#app');
-const LS = 'unas_sesion';
 const ETIQ = { pendiente: 'Por confirmar', confirmada: 'Confirmada', completada: 'Completada', cancelada: 'Cancelada' };
 const esDueno = () => !!S.yo && S.yo.rol === 'dueno';
 const manicuristas = () => Object.entries(S.equipo).filter(([, u]) => u.rol === 'manicurista' && u.activo !== false);
 const getCita = id => S.citas[id] || S.pend[id] || S.hist[id];
-const datosPinOk = p => /^\d{4,8}$/.test(p);
+const claveOk = p => typeof p === 'string' && p.length >= 6;
+const correoOk = e => /^\S+@\S+\.\S+$/.test(e);
+const nativo = () => !!(window.Capacitor && typeof Capacitor.isNativePlatform === 'function' && Capacitor.isNativePlatform());
 document.title = MARCA.nombre;
 
 /* ---------- Ayudas ---------- */
@@ -17,11 +18,29 @@ async function conBoton(f, fn) {
   const b = $('button:not([type=button])', f);
   if (b) b.disabled = true;
   try { await fn(); }
-  catch (e) { console.error(e); toast(e.message || 'Algo salió mal. Intenta de nuevo.'); }
+  catch (e) { console.error(e); toast(msgAuth(e) || e.message || 'Algo salió mal. Intenta de nuevo.'); }
   finally { if (b) b.disabled = false; }
 }
-async function seguro(fn) { try { await fn(); } catch (e) { console.error(e); toast(e.message || 'Algo salió mal. Intenta de nuevo.'); } }
-function escuchar(refOQuery, cb) { const f = refOQuery.on('value', cb); S.offs.push(() => refOQuery.off('value', f)); }
+async function seguro(fn) { try { await fn(); } catch (e) { console.error(e); toast(msgAuth(e) || e.message || 'Algo salió mal. Intenta de nuevo.'); } }
+function escuchar(refOQuery, cb, errCb) {
+  const f = refOQuery.on('value', cb, errCb || (e => { console.error(e); toast('No se pudo leer la información. Revisa tu internet.'); }));
+  S.offs.push(() => refOQuery.off('value', f));
+}
+/* mensajes en español para los errores de Firebase Authentication */
+function msgAuth(e) {
+  const c = (e && e.code) || '';
+  if (/invalid-credential|wrong-password|user-not-found|invalid-login/.test(c)) return 'Correo o contraseña incorrectos';
+  if (/invalid-email/.test(c)) return 'Ese correo no es válido';
+  if (/too-many-requests/.test(c)) return 'Demasiados intentos. Espera unos minutos o usa "¿Olvidaste tu contraseña?"';
+  if (/network/.test(c)) return 'Sin internet. Revisa tu conexión';
+  if (/weak-password/.test(c)) return 'La contraseña debe tener al menos 6 caracteres';
+  if (/email-already-in-use/.test(c)) return 'Ese correo ya tiene una cuenta';
+  if (/requires-recent-login/.test(c)) return 'Por seguridad, cierra sesión, vuelve a entrar y repite el cambio';
+  if (/operation-not-allowed/.test(c)) return 'Falta activar "Correo/contraseña" en Firebase → Authentication';
+  return null;
+}
+function claveTemporal() { const a = new Uint8Array(12); crypto.getRandomValues(a); return Array.from(a, b => b.toString(36).padStart(2, '0')).join('') + 'Aa1'; }
+const appSecundaria = () => (firebase.apps || []).find(x => x.name === 'sec') || firebase.initializeApp(window.FIREBASE_CONFIG, 'sec');
 const slug = t => String(t).normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'cliente';
 
 /* ============================================================
@@ -37,30 +56,31 @@ function vistaError(e) {
   return `<div class="pantalla centro"><img class="logo-g" src="${MARCA.logo}" alt=""><h1>${esc(MARCA.nombre)}</h1><div class="card"><p class="error">No se pudo leer la base de datos.</p><p>Revisa que las <b>reglas</b> de Firebase estén publicadas (README, paso 4) y que tengas internet.</p><small>${esc(e && e.message || '')}</small></div><button class="btn" onclick="location.reload()">Reintentar</button></div>`;
 }
 function vistaPrimerUso() {
+  const c = S.cfg || {};
   return `<div class="pantalla centro"><img class="logo-g" src="${MARCA.logo}" alt=""><h1>${esc(MARCA.nombre)}</h1>
   <p class="muted">Configura tu salón. Solo se hace una vez.</p>
   <form id="fPrimer" class="form card" style="text-align:left">
-    <label>Nombre del salón<input name="salon" required maxlength="60" autocomplete="off"></label>
-    <label>Dirección<input name="dir" required maxlength="120" autocomplete="off"></label>
-    <label>Teléfono / WhatsApp del salón<input name="tel" type="tel" inputmode="tel" required maxlength="20"></label>
+    <label>Nombre del salón<input name="salon" required maxlength="60" autocomplete="off" value="${esc(c.nombre)}"></label>
+    <label>Dirección<input name="dir" required maxlength="120" autocomplete="off" value="${esc(c.direccion)}"></label>
+    <label>Teléfono / WhatsApp del salón<input name="tel" type="tel" inputmode="tel" required maxlength="20" value="${esc(c.telefono)}"></label>
     <hr><p class="muted">Cuenta del dueño o dueña</p>
-    <label>Tu nombre<input name="nombre" required maxlength="40" autocomplete="off"></label>
-    <label>Usuario (sin espacios)<input name="usuario" required maxlength="20" autocapitalize="none" autocomplete="off" pattern="[A-Za-z0-9_.\\-]{2,20}"></label>
-    <label>PIN (de 4 a 8 números)<input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" required autocomplete="new-password"></label>
+    <label>Tu nombre<input name="nombre" required maxlength="40" autocomplete="name"></label>
+    <label>Tu correo<input name="correo" type="email" required maxlength="80" autocapitalize="none" autocomplete="email"></label>
+    <label>Contraseña (mínimo 6 caracteres)<input name="clave" type="password" required minlength="6" autocomplete="new-password"></label>
+    <label>Repite la contraseña<input name="clave2" type="password" required minlength="6" autocomplete="new-password"></label>
     <button class="btn grande">Crear mi salón</button>
   </form><small class="ver">v${MARCA.version}</small></div>`;
 }
 function vistaLogin() {
   const nombre = (S.cfg && S.cfg.nombre) || MARCA.nombre;
   return `<div class="pantalla centro"><img class="logo-g" src="${MARCA.logo}" alt=""><h1>${esc(nombre)}</h1>
-  <p class="muted">Entra con tu usuario y PIN</p>
+  <p class="muted">Entra con tu correo y contraseña</p>
   <form id="fLogin" class="form card" style="text-align:left">
-    <label>Usuario<input name="usuario" required autocapitalize="none" autocomplete="username"></label>
-    <label>PIN<input name="pin" type="password" inputmode="numeric" autocomplete="current-password"></label>
-    <small class="muted ayuda">Si el dueño te restableció el PIN, déjalo vacío y toca Entrar.</small>
+    <label>Correo<input name="correo" type="email" required autocapitalize="none" autocomplete="username"></label>
+    <label>Contraseña<input name="clave" type="password" required autocomplete="current-password"></label>
     <button class="btn grande">Entrar</button>
   </form>
-  <button type="button" class="btn sec grande" data-act="olvide">¿Olvidaste tu PIN? Avisa al dueño por WhatsApp</button>
+  <button type="button" class="btn sec grande" data-act="olvide">¿Olvidaste tu contraseña? Te enviamos un correo</button>
   <small class="ver">${esc(MARCA.nombre)} · v${MARCA.version}</small></div>`;
 }
 
@@ -76,13 +96,13 @@ function entrar() {
   pintarCabecera();
   $('#tabs').innerHTML = (esDueno() ? TABS_DUENO : TABS_MIC).map(([k, i, t]) => `<button data-act="tab" data-tab="${k}"><span>${i}</span>${t}</button>`).join('');
   escuchar(db.ref('config'), s => { S.cfg = s.val() || S.cfg; pintarCabecera(); });
-  escuchar(db.ref('usuarios'), s => {
+  escuchar(db.ref('staff'), s => {
     S.equipo = s.val() || {};
     const u = S.equipo[S.yo.id];
     if (!u || u.activo === false) { salir(); toast('Tu cuenta ya no está activa'); return; }
-    S.yo = Object.assign({ id: S.yo.id }, u);
+    S.yo = Object.assign({ id: S.yo.id, email: S.yo.email }, u);
     if (S.tab === 'equipo') pintarVista(); else if (S.tab === 'agenda') pintarLista();
-  });
+  }, () => { salir(); toast('Tu cuenta ya no tiene acceso'); });
   escuchar(db.ref('catalogo'), s => { S.catalogo = s.val() || {}; if (S.tab === 'catalogo') pintarVista(); });
   escuchar(db.ref('citas').orderByChild('estado').equalTo('pendiente'), s => {
     S.pend = s.val() || {}; badge();
@@ -93,7 +113,8 @@ function entrar() {
 function salir() {
   S.offs.forEach(f => { try { f(); } catch (e) { } }); S.offs = [];
   if (S.offDia) { S.offDia(); S.offDia = null; }
-  localStorage.removeItem(LS); S.yo = null;
+  S.yo = null;
+  if (window.auth) auth.signOut().catch(() => { });
   app.innerHTML = vistaLogin();
 }
 function pintarCabecera() {
@@ -197,13 +218,18 @@ function cambiarDia(f) { S.fecha = f; pintarVista(); }
 
 async function cambiarEstado(id, estado) {
   const c = getCita(id); if (!c) return;
-  const upd = { estado };
-  if (estado === 'confirmada' && !c.manicuristaId && !esDueno()) {
-    if (await Citas.choque(c.fecha, S.yo.id, c.iniMin, c.finMin, id)) throw new Error('Ya tienes otra cita a esa hora');
-    upd.manicuristaId = S.yo.id;
+  if (estado === 'confirmada') {
+    const extra = {};
+    if (!c.manicuristaId && !esDueno()) {
+      if (await Citas.choque(c.fecha, S.yo.id, c.iniMin, c.finMin, id)) throw new Error('Ya tienes otra cita a esa hora');
+      extra.manicuristaId = S.yo.id;
+    }
+    await Citas.confirmar(id, c, S.cfg, extra);   // aparta el horario
+    toast('Cita confirmada ✅');
+  } else {
+    await db.ref('citas/' + id).update({ estado });
+    toast('Cita completada ✅');
   }
-  await db.ref('citas/' + id).update(upd);
-  toast(estado === 'confirmada' ? 'Cita confirmada ✅' : 'Cita completada ✅');
 }
 async function asignar(id, mid) {
   const c = getCita(id); if (!c) return;
@@ -261,7 +287,7 @@ function modalRepro(id) {
     <div class="grupo"><span class="lbl">Nueva hora</span><div id="horasR"></div></div>
     <button class="btn grande">Guardar cambio</button></form>`);
   const f = $('#fRepro'); let hora = null; f._id = id;
-  const refrescar = () => cargarHoras($('#horasR'), { fecha: f.elements.fecha.value, dur: c.duracion, cfg: S.cfg, sel: hora, descontar: { fecha: c.fecha, bloques: c.bloques.split(',') }, onPick: h => { hora = h; } });
+  const refrescar = () => cargarHoras($('#horasR'), { fecha: f.elements.fecha.value, dur: c.duracion, cfg: S.cfg, sel: hora, descontar: c.estado === 'confirmada' ? { fecha: c.fecha, bloques: c.bloques.split(',') } : null, onPick: h => { hora = h; } });
   f.addEventListener('change', e => { if (e.target.name === 'fecha') { hora = null; refrescar(); } });
   f._hora = () => hora; refrescar();
 }
@@ -324,37 +350,42 @@ function vistaEquipo() {
   return `<div class="sec-h"><h2>Equipo</h2><button class="btn" data-act="nuevoMic">+ Manicurista</button></div>
   <p class="muted">${n} manicurista${n === 1 ? '' : 's'} activa${n === 1 ? '' : 's'} → pueden atenderse ${Math.max(1, n)} cita${n > 1 ? 's' : ''} al mismo tiempo.</p>
   ${us.map(([id, u]) => `<div class="card item ${u.activo === false ? 'inactivo' : ''}"><div class="sinfoto">${u.rol === 'dueno' ? '👑' : '💅'}</div>
-    <div><b>${esc(u.nombre)}${id === S.yo.id ? ' (tú)' : ''}</b><small>Usuario: ${esc(u.usuario)} · ${u.rol === 'dueno' ? 'Dueño/a' : 'Manicurista'}${u.activo === false ? ' · desactivada' : ''}${u.pin ? '' : ' · sin PIN (lo crea al entrar)'}</small>
-    ${u.rol === 'manicurista' ? `<div class="acciones"><button class="btn chico sec" data-act="editMic" data-id="${id}">Editar / nuevo PIN</button><button class="btn chico sec" data-act="resetPin" data-id="${id}">Restablecer PIN</button><button class="btn chico ${u.activo === false ? '' : 'mal'}" data-act="toggleMic" data-id="${id}">${u.activo === false ? 'Activar' : 'Desactivar'}</button></div>` : ''}</div></div>`).join('')}`;
+    <div><b>${esc(u.nombre)}${id === S.yo.id ? ' (tú)' : ''}</b><small>${esc(u.email)} · ${u.rol === 'dueno' ? 'Dueño/a' : 'Manicurista'}${u.activo === false ? ' · desactivada' : ''}</small>
+    ${u.rol === 'manicurista' ? `<div class="acciones"><button class="btn chico sec" data-act="editMic" data-id="${id}">Editar nombre</button><button class="btn chico sec" data-act="reenviarCorreo" data-id="${id}">Reenviar correo de contraseña</button><button class="btn chico ${u.activo === false ? '' : 'mal'}" data-act="toggleMic" data-id="${id}">${u.activo === false ? 'Activar' : 'Desactivar'}</button></div>` : ''}</div></div>`).join('')}`;
 }
 function modalMic(id) {
-  const u = id ? S.equipo[id] : { nombre: '', usuario: '' };
+  const u = id ? S.equipo[id] : { nombre: '', email: '' };
   Modal.abrir(id ? 'Editar manicurista' : 'Nueva manicurista', `<form id="fMic" class="form" data-id="${id || ''}">
     <label>Nombre<input name="nombre" required maxlength="40" value="${esc(u.nombre)}" autocomplete="off"></label>
-    <label>Usuario (sin espacios)<input name="usuario" required maxlength="20" autocapitalize="none" autocomplete="off" value="${esc(u.usuario)}" ${id ? 'readonly' : ''}></label>
-    <label>${id ? 'Nuevo PIN (déjalo vacío para no cambiarlo)' : 'PIN (de 4 a 8 números)'}<input name="pin" type="password" inputmode="numeric" ${id ? '' : 'required'} autocomplete="new-password"></label>
+    <label>Correo de la manicurista<input name="correo" type="email" required maxlength="80" autocapitalize="none" autocomplete="off" value="${esc(u.email)}" ${id ? 'readonly' : ''}></label>
+    ${id ? '' : '<p class="muted">Le llegará un correo para que cree su propia contraseña.</p>'}
     <button class="btn grande">Guardar</button></form>`);
 }
 async function sincCapacidad() {
-  const us = (await leer('usuarios')) || {};
+  const us = (await leer('staff')) || {};
   const n = Object.values(us).filter(u => u.rol === 'manicurista' && u.activo !== false).length;
   await db.ref('config/capacidad').set(Math.max(1, n));
 }
 async function guardarMic(f) {
-  const el = f.elements, id = f.dataset.id, nombre = el.nombre.value.trim(), pin = el.pin.value;
-  if (id) {
-    const upd = { nombre };
-    if (pin) { if (!datosPinOk(pin)) throw new Error('El PIN debe tener de 4 a 8 números'); upd.pin = await hashPin(S.equipo[id].usuario, pin); }
-    await db.ref('usuarios/' + id).update(upd);
-  } else {
-    const usuario = el.usuario.value.trim().toLowerCase();
-    if (!/^[a-z0-9_.-]{2,20}$/.test(usuario)) throw new Error('Usuario: solo letras, números, punto o guion');
-    if (Object.values(S.equipo).some(u => u.usuario === usuario)) throw new Error('Ese usuario ya existe');
-    if (!datosPinOk(pin)) throw new Error('El PIN debe tener de 4 a 8 números');
-    const key = db.ref('usuarios').push().key;
-    await db.ref('usuarios/' + key).set({ nombre, usuario, pin: await hashPin(usuario, pin), rol: 'manicurista', activo: true });
+  const el = f.elements, id = f.dataset.id, nombre = el.nombre.value.trim();
+  if (id) { await db.ref('staff/' + id + '/nombre').set(nombre); Modal.cerrar(); toast('Guardado ✅'); return; }
+  const email = el.correo.value.trim().toLowerCase();
+  if (!correoOk(email)) throw new Error('Escribe un correo válido');
+  if (Object.values(S.equipo).some(u => String(u.email || '').toLowerCase() === email)) throw new Error('Ese correo ya está en el equipo');
+  // La cuenta se crea con una app secundaria para no cerrar la sesión del dueño
+  const sec = appSecundaria();
+  let cred;
+  try { cred = await sec.auth().createUserWithEmailAndPassword(email, claveTemporal()); }
+  catch (e) {
+    if (e.code === 'auth/email-already-in-use') throw new Error('Ese correo ya tiene una cuenta en Firebase. Usa otro correo, o bórrala en Firebase → Authentication.');
+    throw e;
   }
-  await sincCapacidad(); Modal.cerrar(); toast('Guardado ✅');
+  try { await db.ref('staff/' + cred.user.uid).set({ nombre, email, rol: 'manicurista', activo: true, creado: TS() }); }
+  finally { try { await sec.auth().signOut(); } catch (e) { } }
+  await sincCapacidad();
+  Modal.cerrar();
+  try { await auth.sendPasswordResetEmail(email); toast(`Listo. Le enviamos un correo a ${email} para que cree su contraseña.`, 6000); }
+  catch (e) { toast('Se agregó a la manicurista, pero no se pudo enviar el correo. Usa "Reenviar correo de contraseña".', 6000); }
 }
 
 /* ============================================================
@@ -374,8 +405,8 @@ function vistaSalon() {
     <p class="muted" style="margin-top:10px">Citas cada ${h.paso} min · ${Citas.capacidad(c)} cita${Citas.capacidad(c) > 1 ? 's' : ''} al mismo tiempo (una por manicurista activa).</p>
     <button class="btn grande">Guardar datos</button>
   </form>` : '';
-  return `${salon}<h2>Mi cuenta</h2><div class="card"><b>${esc(S.yo.nombre)}</b><br><small>Usuario: ${esc(S.yo.usuario)}</small>
-    <div class="acciones"><button class="btn sec" data-act="cambiarPin">Cambiar mi PIN</button><button class="btn mal" data-act="salir">Cerrar sesión</button></div></div>
+  return `${salon}<h2>Mi cuenta</h2><div class="card"><b>${esc(S.yo.nombre)}</b><br><small>${esc(S.yo.email || '')}</small>
+    <div class="acciones"><button class="btn sec" data-act="cambiarPin">Cambiar mi contraseña</button><button class="btn mal" data-act="salir">Cerrar sesión</button></div></div>
   <small class="ver">${esc(MARCA.nombre)} · versión ${MARCA.version}</small>`;
 }
 async function guardarSalon(f) {
@@ -387,27 +418,23 @@ async function guardarSalon(f) {
   await db.ref('config').update({ nombre: el.nombre.value.trim(), direccion: el.dir.value.trim(), telefono: el.tel.value.trim(), horario: { apertura: ap, cierre: ci, paso: h.paso, dias: dias.join(',') } });
   toast('Datos guardados ✅');
 }
-function modalPinNuevo(id, u) {
-  Modal.abrir('Crea tu PIN nuevo', `<p>Hola ${esc(u.nombre)}, elige un PIN nuevo (de 4 a 8 números).</p>
-    <form id="fPinNuevo" class="form" data-id="${id}"><label>PIN nuevo<input name="pin" type="password" inputmode="numeric" required autocomplete="new-password"></label>
-    <label>Repite el PIN<input name="pin2" type="password" inputmode="numeric" required autocomplete="new-password"></label>
-    <button class="btn grande">Guardar y entrar</button></form>`);
-}
 async function guardarPin(f) {
-  const p = f.elements.pin.value, p2 = f.elements.pin2.value;
-  if (!datosPinOk(p)) throw new Error('El PIN debe tener de 4 a 8 números');
-  if (p !== p2) throw new Error('Los PIN no coinciden');
-  const h = await hashPin(S.yo.usuario, p);
-  await db.ref('usuarios/' + S.yo.id + '/pin').set(h);
-  localStorage.setItem(LS, JSON.stringify({ id: S.yo.id, pin: h }));
-  Modal.cerrar(); toast('PIN actualizado ✅');
+  const el = f.elements, actual = el.actual.value, p = el.pin.value, p2 = el.pin2.value;
+  if (!claveOk(p)) throw new Error('La contraseña nueva debe tener al menos 6 caracteres');
+  if (p !== p2) throw new Error('Las contraseñas nuevas no coinciden');
+  const user = window.auth && auth.currentUser; if (!user) throw new Error('Vuelve a iniciar sesión');
+  try { await user.reauthenticateWithCredential(firebase.auth.EmailAuthProvider.credential(user.email, actual)); }
+  catch (e) { if (/wrong-password|invalid-credential/.test(e.code || '')) throw new Error('La contraseña actual no es correcta'); throw e; }
+  await user.updatePassword(p);
+  Modal.cerrar(); toast('Contraseña actualizada ✅');
 }
 
 /* ============================================================
    QR Y ENLACES
    ============================================================ */
 function urlCliente(nombre) {
-  const u = new URL('cliente.html', location.href); u.search = ''; u.hash = '';
+  const base = MARCA.urlCliente || new URL('cliente.html', location.href).href;   // en la app de Android hace falta MARCA.urlCliente
+  const u = new URL(base); u.search = ''; u.hash = '';
   if (nombre) u.searchParams.set('n', nombre);
   return u.href;
 }
@@ -426,7 +453,7 @@ function vistaQR() {
 function tarjetaQR(k, botonesExtra) {
   const q = S.qrs[k];
   return `<div class="card qrbox"><img src="${q.canvas.toDataURL('image/png')}" alt="Código QR"><div class="enlace">${esc(q.url)}</div>
-  <div class="fila-btn">${botonesExtra || ''}<button class="btn chico" data-act="compartir" data-k="${k}">Compartir</button><button class="btn chico sec" data-act="descargarQR" data-k="${k}">Descargar QR</button><button class="btn chico sec" data-act="copiar" data-k="${k}">Copiar enlace</button></div></div>`;
+  <div class="fila-btn">${botonesExtra || ''}<button class="btn chico" data-act="compartir" data-k="${k}">Compartir</button>${nativo() ? '' : `<button class="btn chico sec" data-act="descargarQR" data-k="${k}">Descargar QR</button>`}<button class="btn chico sec" data-act="copiar" data-k="${k}">Copiar enlace</button></div></div>`;
 }
 function pintarQRGeneral() {
   const box = $('#qrGeneral'); if (!box) return;
@@ -448,12 +475,18 @@ async function copiarEnlace(k) {
 async function compartirQR(k) {
   const q = S.qrs[k];
   try {
+    const P = nativo() && Capacitor.Plugins;
+    if (P && P.Share && P.Filesystem) {   // app de Android: guarda el QR en caché y abre el menú de compartir
+      const r = await P.Filesystem.writeFile({ path: q.archivo, data: q.canvas.toDataURL('image/png').split(',')[1], directory: 'CACHE' });
+      await P.Share.share({ title: q.texto, text: q.texto + ' ' + q.url, files: [r.uri], dialogTitle: 'Enviar enlace' });
+      return;
+    }
     const blob = await new Promise(r => q.canvas.toBlob(r, 'image/png'));
     const file = new File([blob], q.archivo, { type: 'image/png' });
     if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], text: q.texto + ' ' + q.url }); return; }
     if (navigator.share) { await navigator.share({ text: q.texto, url: q.url }); return; }
     await copiarEnlace(k);
-  } catch (e) { if (e.name !== 'AbortError') toast('No se pudo compartir. Prueba con “Copiar enlace”.'); }
+  } catch (e) { if (e.name !== 'AbortError' && !/cancel/i.test(String(e && e.message))) toast('No se pudo compartir. Prueba con “Copiar enlace”.'); }
 }
 function descargarQR(k) {
   const q = S.qrs[k], a = document.createElement('a');
@@ -470,13 +503,12 @@ const ACT = {
   diaMenos: () => cambiarDia(sumarDias(S.fecha, -1)),
   diaMas: () => cambiarDia(sumarDias(S.fecha, 1)),
   nuevaCita: modalNuevaCita,
-  olvide: () => {
-    const tel = S.cfg && S.cfg.telefono;
-    if (!tel) { toast('El salón no tiene teléfono registrado'); return; }
-    const campo = $('#fLogin [name=usuario]'), u = campo ? campo.value.trim() : '', salon = S.cfg.nombre || MARCA.nombre;
-    const txt = u ? `Hola, soy ${u}. Olvidé mi PIN de ${salon}. ¿Me ayudas a restablecerlo?` : `Hola, olvidé mi PIN de ${salon}. ¿Me ayudas a restablecerlo?`;
-    window.open(waLink(tel, txt), '_blank', 'noopener');
-  },
+  olvide: () => seguro(async () => {
+    const campo = $('#fLogin [name=correo]'), email = campo ? campo.value.trim().toLowerCase() : '';
+    if (!correoOk(email)) throw new Error('Escribe tu correo arriba y vuelve a tocar este botón');
+    try { await auth.sendPasswordResetEmail(email); } catch (e) { if (!/user-not-found/.test(e.code || '')) throw e; }
+    toast('Si ese correo tiene cuenta, te enviamos un enlace para cambiar la contraseña. Revisa también la carpeta de spam.', 7000);
+  }),
   eliminarCita: b => seguro(async () => {
     const c = getCita(b.dataset.id); if (!c) return;
     if (!confirm(`¿Eliminar para siempre la cita de ${c.clienteNombre} (${fmtFecha(c.fecha)})?`)) return;
@@ -488,11 +520,10 @@ const ACT = {
     for (const [id, c] of arr) await Citas.eliminar(id, c);
     toast('Citas eliminadas ✅');
   }),
-  resetPin: b => seguro(async () => {
+  reenviarCorreo: b => seguro(async () => {
     const u = S.equipo[b.dataset.id]; if (!u) return;
-    if (!confirm(`¿Restablecer el PIN de ${u.nombre}? Al entrar con su usuario podrá crear uno nuevo.`)) return;
-    await db.ref('usuarios/' + b.dataset.id + '/pin').remove();
-    toast('PIN restablecido. Dile que entre con su usuario y cree uno nuevo.');
+    await auth.sendPasswordResetEmail(u.email);
+    toast(`Le enviamos un correo a ${u.email} para que cambie su contraseña.`, 5000);
   }),
   verFoto: b => seguro(async () => {
     const body = Modal.abrir('Foto de referencia', '<div class="muted">Cargando…</div>');
@@ -523,8 +554,8 @@ const ACT = {
   }),
   nuevoMic: () => modalMic(null),
   editMic: b => modalMic(b.dataset.id),
-  toggleMic: b => seguro(async () => { await db.ref('usuarios/' + b.dataset.id + '/activo').set(S.equipo[b.dataset.id].activo === false); await sincCapacidad(); }),
-  cambiarPin: () => Modal.abrir('Cambiar mi PIN', `<form id="fPin" class="form"><label>Nuevo PIN (4 a 8 números)<input name="pin" type="password" inputmode="numeric" required autocomplete="new-password"></label><label>Repite el PIN<input name="pin2" type="password" inputmode="numeric" required autocomplete="new-password"></label><button class="btn grande">Guardar PIN</button></form>`),
+  toggleMic: b => seguro(async () => { await db.ref('staff/' + b.dataset.id + '/activo').set(S.equipo[b.dataset.id].activo === false); await sincCapacidad(); }),
+  cambiarPin: () => Modal.abrir('Cambiar mi contraseña', `<form id="fPin" class="form"><label>Contraseña actual<input name="actual" type="password" required autocomplete="current-password"></label><label>Contraseña nueva (mínimo 6 caracteres)<input name="pin" type="password" required minlength="6" autocomplete="new-password"></label><label>Repite la contraseña nueva<input name="pin2" type="password" required minlength="6" autocomplete="new-password"></label><button class="btn grande">Guardar contraseña</button></form>`),
   compartir: b => compartirQR(b.dataset.k),
   descargarQR: b => descargarQR(b.dataset.k),
   copiar: b => copiarEnlace(b.dataset.k)
@@ -535,42 +566,28 @@ const CHG = {
 };
 const SUBMIT = {
   fPrimer: f => conBoton(f, async () => {
-    const el = f.elements, usuario = el.usuario.value.trim().toLowerCase(), pin = el.pin.value;
-    if (!/^[a-z0-9_.-]{2,20}$/.test(usuario)) throw new Error('Usuario: solo letras, números, punto o guion');
-    if (!datosPinOk(pin)) throw new Error('El PIN debe tener de 4 a 8 números');
-    const id = db.ref('usuarios').push().key, hash = await hashPin(usuario, pin);
+    const el = f.elements, email = el.correo.value.trim().toLowerCase(), clave = el.clave.value;
+    if (!correoOk(email)) throw new Error('Escribe un correo válido');
+    if (!claveOk(clave)) throw new Error('La contraseña debe tener al menos 6 caracteres');
+    if (clave !== el.clave2.value) throw new Error('Las contraseñas no coinciden');
+    let user;
+    try { user = (await auth.createUserWithEmailAndPassword(email, clave)).user; }
+    catch (e) { if (e.code === 'auth/email-already-in-use') user = (await auth.signInWithEmailAndPassword(email, clave)).user; else throw e; }
+    const nombre = el.nombre.value.trim(), c = S.cfg || {};
     await db.ref().update({
-      config: { nombre: el.salon.value.trim(), direccion: el.dir.value.trim(), telefono: el.tel.value.trim(), capacidad: 1, horario: Object.assign({}, HORARIO_BASE), creado: TS() },
-      ['usuarios/' + id]: { nombre: el.nombre.value.trim(), usuario, pin: hash, rol: 'dueno', activo: true }
+      'config/nombre': el.salon.value.trim(), 'config/direccion': el.dir.value.trim(), 'config/telefono': el.tel.value.trim(),
+      'config/capacidad': Number(c.capacidad) || 1, 'config/horario': c.horario || Object.assign({}, HORARIO_BASE),
+      'config/listo': true, 'config/creado': c.creado || TS(),
+      ['staff/' + user.uid]: { nombre, email, rol: 'dueno', activo: true, creado: TS() }
     });
     S.cfg = await leer('config');
-    S.yo = { id, nombre: el.nombre.value.trim(), usuario, rol: 'dueno', activo: true, pin: hash };
-    localStorage.setItem(LS, JSON.stringify({ id, pin: hash }));
+    S.yo = { id: user.uid, email, nombre, rol: 'dueno', activo: true };
     entrar();
   }),
   fLogin: f => conBoton(f, async () => {
-    const usuario = f.elements.usuario.value.trim().toLowerCase(), pinTxt = f.elements.pin.value, us = (await leer('usuarios')) || {};
-    const hit = Object.entries(us).find(([, u]) => u.usuario === usuario);
-    if (hit && hit[1].activo !== false && !hit[1].pin) { modalPinNuevo(hit[0], hit[1]); return; }   // PIN restablecido: crea uno nuevo
-    if (!pinTxt) throw new Error('Escribe tu PIN');
-    const h = await hashPin(usuario, pinTxt);
-    if (!hit || hit[1].pin !== h || hit[1].activo === false) throw new Error('Usuario o PIN incorrectos');
-    S.yo = Object.assign({ id: hit[0] }, hit[1]);
-    localStorage.setItem(LS, JSON.stringify({ id: hit[0], pin: h }));
-    entrar();
-  }),
-  fPinNuevo: f => conBoton(f, async () => {
-    const p = f.elements.pin.value, p2 = f.elements.pin2.value;
-    if (!datosPinOk(p)) throw new Error('El PIN debe tener de 4 a 8 números');
-    if (p !== p2) throw new Error('Los PIN no coinciden');
-    const id = f.dataset.id, u = await leer('usuarios/' + id);
-    if (!u || u.activo === false) throw new Error('Esa cuenta no está activa');
-    if (u.pin) throw new Error('Esa cuenta ya tiene PIN. Entra con tu usuario y PIN.');
-    const h = await hashPin(u.usuario, p);
-    await db.ref('usuarios/' + id + '/pin').set(h);
-    S.yo = Object.assign({ id }, u, { pin: h });
-    localStorage.setItem(LS, JSON.stringify({ id, pin: h }));
-    Modal.cerrar(); entrar();
+    const email = f.elements.correo.value.trim().toLowerCase(), clave = f.elements.clave.value;
+    const user = (await auth.signInWithEmailAndPassword(email, clave)).user;
+    if (!(await abrirSesion(user))) throw new Error('Tu cuenta no tiene acceso a este salón. Pídele al dueño que te agregue.');
   }),
   fNC: f => conBoton(f, () => guardarNuevaCita(f)),
   fRepro: f => conBoton(f, () => guardarRepro(f)),
@@ -587,18 +604,22 @@ document.addEventListener('submit', e => { const f = e.target; if (f.id && SUBMI
 /* ============================================================
    Arranque
    ============================================================ */
+const primeraSesion = () => new Promise(res => { const off = auth.onAuthStateChanged(u => { try { off(); } catch (e) { } res(u); }); });
+async function abrirSesion(user) {
+  let u = null;
+  try { u = await leer('staff/' + user.uid); } catch (e) { console.warn(e); }
+  if (!u || u.activo === false) { try { await auth.signOut(); } catch (e) { } return false; }
+  S.yo = Object.assign({ id: user.uid, email: user.email }, u);
+  entrar();
+  return true;
+}
 async function iniciar() {
-  if (!window.FIREBASE_LISTO) { app.innerHTML = vistaSinFirebase(); return; }
+  if (!window.FIREBASE_LISTO || !window.auth) { app.innerHTML = vistaSinFirebase(); return; }
   try { S.cfg = await leer('config'); } catch (e) { app.innerHTML = vistaError(e); return; }
-  if (!S.cfg) { app.innerHTML = vistaPrimerUso(); return; }
-  try {
-    const ses = JSON.parse(localStorage.getItem(LS) || 'null');
-    if (ses && ses.id) {
-      const u = await leer('usuarios/' + ses.id);
-      if (u && u.activo !== false && u.pin === ses.pin) { S.yo = Object.assign({ id: ses.id }, u); entrar(); return; }
-    }
-  } catch (e) { console.error(e); }
+  if (!S.cfg || !S.cfg.listo) { app.innerHTML = vistaPrimerUso(); return; }
+  const user = await primeraSesion();
+  if (user && await abrirSesion(user)) return;
   app.innerHTML = vistaLogin();
 }
-if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => { });
+if ('serviceWorker' in navigator && location.protocol !== 'file:' && !nativo()) navigator.serviceWorker.register('sw.js').catch(() => { });
 iniciar();
